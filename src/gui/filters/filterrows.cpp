@@ -26,6 +26,7 @@
 #include <gui/scripting/richtextutils.h>
 #include <gui/scripting/scriptformatter.h>
 #include <utils/crypto.h>
+#include <utils/stringcollator.h>
 
 #include <algorithm>
 #include <ranges>
@@ -164,6 +165,7 @@ FilterRowList buildFilterRows(const LibraryInfoMap& libraries, const FilterColum
                                  : script;
     const ScriptContext scriptContext{.libraries = &libraries};
 
+    StringCollator sortCollator;
     std::unordered_map<RowKey, size_t> rowIndexes;
     std::unordered_map<QString, CachedColumnData> columnDataCache;
 
@@ -230,28 +232,42 @@ FilterRowList buildFilterRows(const LibraryInfoMap& libraries, const FilterColum
             }
             FilterRow& row = rows.at(it->second);
 
+            const ColumnData& columnData = cachedColumnData(rowColumnValues).columns;
+
+            QStringList candidateSortColumns;
+            if(hasCustomSortField || hasCustomGroupingField) {
+                const bool pairSortColumns = sortColumnValues.size() == rowColumnValues.size();
+                candidateSortColumns.reserve(columnData.plainColumns.size());
+                for(int column{0}; column < columnData.plainColumns.size(); ++column) {
+                    if(!pairSortColumns || std::cmp_greater_equal(column, columns.size())
+                       || columns.at(column).sortField.isEmpty()) {
+                        candidateSortColumns.push_back(groupingData.columns.plainColumns.value(column));
+                    }
+                    else {
+                        candidateSortColumns.push_back(sortColumnText(sortColumnValues.value(column), formatter));
+                    }
+                }
+            }
+
             if(inserted) {
-                const ColumnData& columnData = cachedColumnData(rowColumnValues).columns;
-                row.key                      = key;
-                row.columns                  = columnData.plainColumns;
-                row.richColumns              = columnData.richColumns;
+                row.key         = key;
+                row.columns     = columnData.plainColumns;
+                row.richColumns = columnData.richColumns;
+                row.sortColumns = candidateSortColumns;
                 if(hasRowVariables) {
                     rowScriptSources.push_back({.valueIndex      = valueIndex,
                                                 .valueCount      = groupingValues.size(),
                                                 .groupingColumns = groupingData.columns.plainColumns});
                 }
-
-                if(hasCustomSortField || hasCustomGroupingField) {
-                    const bool pairSortColumns = sortColumnValues.size() == rowColumnValues.size();
-                    row.sortColumns.reserve(columnData.plainColumns.size());
-                    for(int column{0}; column < columnData.plainColumns.size(); ++column) {
-                        if(!pairSortColumns || std::cmp_greater_equal(column, columns.size())
-                           || columns.at(column).sortField.isEmpty()) {
-                            row.sortColumns.push_back(groupingData.columns.plainColumns.value(column));
-                        }
-                        else {
-                            row.sortColumns.push_back(sortColumnText(sortColumnValues.value(column), formatter));
-                        }
+            }
+            else if(hasCustomSortField && candidateSortColumns.size() == row.sortColumns.size()
+                    && columnData.plainColumns.size() == row.columns.size()) {
+                // Per column, keep the display text from the track whose sort value comes first
+                for(int column{0}; column < candidateSortColumns.size(); ++column) {
+                    if(sortCollator.compare(candidateSortColumns.at(column), row.sortColumns.at(column)) > 0) {
+                        row.sortColumns[column] = candidateSortColumns.at(column);
+                        row.columns[column]     = columnData.plainColumns.at(column);
+                        row.richColumns[column] = columnData.richColumns.at(column);
                     }
                 }
             }
